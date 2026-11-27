@@ -1,14 +1,18 @@
-import bluetooth, time
+import bluetooth, time, hashlib, binascii
+
+UPDATE_PASS = "changeme123"   # must match UPDATE_PASS in the rocket's updater.py
+PROTECTED = ("main.py", "updater.py", "boot.py")
 
 SVC = bluetooth.UUID("a3f1c0de-1111-4a5b-9c1d-5e6f7a8b9c01")
 CHR = bluetooth.UUID("a3f1c0de-1111-4a5b-9c1d-5e6f7a8b9c02")
+UPD = bluetooth.UUID("a3f1c0de-1111-4a5b-9c1d-5e6f7a8b9c03")
 NAME = b"rocketv2"
 
 ble = bluetooth.BLE()
 ble.active(True)
 st = {"addr": None, "atype": None, "conn": None,
-      "start": None, "end": None, "vh": None, "value": None,
-      "scan_done": False}
+      "start": None, "end": None, "vh": None, "uh": None, "value": None,
+      "scan_done": False, "chars_done": False, "wdone": False}
 
 def adv_name(adv):
     adv = bytes(adv)
@@ -37,6 +41,7 @@ def irq(event, data):
     elif event == 8:  # disconnected
         st["conn"] = None
         st["vh"] = None
+        st["uh"] = None
     elif event == 9:  # service result
         _, start, end, uuid = data
         if uuid == SVC:
@@ -44,12 +49,20 @@ def irq(event, data):
     elif event == 10:  # service discovery done
         if st["start"] is not None:
             ble.gattc_discover_characteristics(st["conn"], st["start"], st["end"])
+        else:
+            st["chars_done"] = True
     elif event == 11:  # characteristic result
         _, _, vh, _, uuid = data
         if uuid == CHR:
             st["vh"] = vh
+        elif uuid == UPD:
+            st["uh"] = vh
+    elif event == 12:  # characteristic discovery done
+        st["chars_done"] = True
     elif event == 15:  # read result
         st["value"] = bytes(data[2])
+    elif event == 17:  # write acknowledged
+        st["wdone"] = True
 
 ble.irq(irq)
 
@@ -65,14 +78,15 @@ def connect():
     if st["conn"] is not None and st["vh"] is not None:
         return True
     for attempt in range(3):
-        st.update(addr=None, conn=None, start=None, end=None, vh=None, scan_done=False)
+        st.update(addr=None, conn=None, start=None, end=None, vh=None, uh=None,
+                  scan_done=False, chars_done=False)
         ble.gap_scan(8000, 30000, 30000)
         if not wait(lambda: st["addr"] is not None, 9000):
             print("Rocket not found")
             continue
         wait(lambda: st["scan_done"], 2000)
         ble.gap_connect(st["atype"], st["addr"])
-        if wait(lambda: st["vh"] is not None, 8000):
+        if wait(lambda: st["chars_done"], 8000) and st["vh"] is not None:
             return True
         print("Connect failed, retrying...")
         if st["conn"] is not None:
@@ -161,10 +175,121 @@ def arm():
             return
     send("A")
 
+# ---------- over-the-air code updates ----------
+UPD_ERRORS = {
+    "E:armed": "rocket is armed, disarm it first",
+    "E:auth": "wrong passcode (UPDATE_PASS differs between ground and rocket)",
+    "E:name": "bad file name (must be .py, max 18 chars, not main.py or updater.py)",
+    "E:size": "file size wrong or too big (64 KB max)",
+    "E:seq": "packets were lost, try again",
+    "E:hash": "checksum did not match, try again",
+    "E:verify": "rocket flash write could not be verified",
+    "E:fs": "rocket file system error",
+    "E:order": "commands out of order, try again",
+    "E:none": "nothing to roll back",
+}
+
+def uwrite(payload):
+    st["wdone"] = False
+    try:
+        ble.gattc_write(st["conn"], st["uh"], payload, 1)
+    except OSError:
+        return False
+    return wait(lambda: st["wdone"], 2000)
+
+def ucmd(payload):
+    if not uwrite(payload):
+        return None
+    st["value"] = None
+    try:
+        ble.gattc_read(st["conn"], st["uh"])
+    except OSError:
+        return None
+    if wait(lambda: st["value"] is not None, 2000):
+        return st["value"].decode()
+    return None
+
+def explain(r):
+    return UPD_ERRORS.get(r, "no reply from rocket" if r is None else r)
+
+def update_ready():
+    if not connect():
+        return False
+    if st["uh"] is None:
+        print("Rocket has no update channel. Install the new rocket files over USB once.")
+        return False
+    r = ucmd(("P" + UPDATE_PASS).encode())
+    if r != "OK":
+        print("Update refused:", explain(r))
+        return False
+    return True
+
+def upload(path):
+    name = path.split("/")[-1]
+    if name in PROTECTED:
+        print(name, "is protected and can only be changed over USB.")
+        return False
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        print("File not found on the ground Pico:", path)
+        return False
+    if not update_ready():
+        return False
+    h = binascii.hexlify(hashlib.sha256(data).digest())[:8].decode()
+    for p in ("N" + name, "S{},{}".format(len(data), h)):
+        r = ucmd(p.encode())
+        if r != "OK":
+            print("Update refused:", explain(r))
+            return False
+    n = (len(data) + 15) // 16
+    t0 = time.ticks_ms()
+    shown = -1
+    for seq in range(n):
+        if not uwrite(b"D" + bytes((seq >> 8, seq & 255)) + data[seq * 16:(seq + 1) * 16]):
+            print("Transfer failed at {}%, nothing was installed".format(seq * 100 // n))
+            return False
+        pct = (seq + 1) * 100 // n
+        if pct // 10 != shown:
+            shown = pct // 10
+            print("  {} {}%".format(name, pct))
+    r = ucmd(b"C")
+    if r != "OK":
+        print("Install failed:", explain(r))
+        return False
+    print("Installed {} ({} bytes, {:.0f} s)".format(
+        name, len(data), time.ticks_diff(time.ticks_ms(), t0) / 1000))
+    return True
+
+def update(paths):
+    for p in paths:
+        if not upload(p):
+            print("Update stopped. Files installed before this one stay pending until reboot.")
+            return
+    if input("Reboot rocket now to run the new code? (y/n) ").strip().lower() == "y":
+        r = ucmd(b"R")
+        if r == "OK":
+            print("Rocket rebooting. Wait ~10 s, then s and c. Settings are back to defaults.")
+        else:
+            print("Reboot refused:", explain(r))
+
+def rollback():
+    if input("Restore the previous code on the rocket and reboot? (y/n) ").strip().lower() != "y":
+        return
+    if not update_ready():
+        return
+    r = ucmd(b"K")
+    if r == "OK":
+        print("Rolled back. Rocket rebooting, wait ~10 s.")
+    else:
+        print("Rollback failed:", explain(r))
+
 print("a arm, d disarm, f free, e eject, l lock, t <ft> drop, o <sec> timeout,")
-print("v live, c pad check, s status, q quit")
+print("v live, c pad check, s status, u <file> [file...] update, k rollback, q quit")
 while True:
-    c = input("> ").strip().lower()
+    raw = input("> ").strip()
+    c = raw.lower()
     if c == "q":
         break
     elif c == "a":
@@ -188,3 +313,7 @@ while True:
         check()
     elif c == "s":
         send("S")
+    elif c.startswith("u "):
+        update(raw[2:].split())
+    elif c == "k":
+        rollback()

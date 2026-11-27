@@ -5,6 +5,7 @@ import os
 from bmp280 import BMP280
 from servo import Servo
 from bno085 import BNO085
+import updater
 
 # ==========================================
 # ROCKET FLIGHT CONFIGURATION
@@ -203,6 +204,12 @@ while True:
         print("Logging Error:", e)
 
     log_count += 1
+    if log_count == 50:
+        # new code has run about 7 s without crashing: keep it
+        try:
+            updater.confirm()
+        except Exception:
+            pass
     if log_count % 20 == 0:
         try:
             while free_bytes() < LOW_SPACE_BYTES and delete_oldest(LOG):
