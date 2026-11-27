@@ -124,14 +124,11 @@ class BMP280:
         self.ground_altitude_ft = 0.0
         self.max_altitude_ft = 0.0
         self.apogee_detected = False
-        
+        self.drop_ft = 1.5
+
         # Apogee filtering (requires 5 consecutive declining readings)
         self._decline_count = 0
         self._apogee_threshold_readings = 5
-
-        # Initialize the log file with updated headers
-        with open(self.log_filename, "w") as f:
-            f.write("time_seconds,pressure_hpa,temperature_c,relative_altitude_ft\n")
 
         # Automatically establish ground baseline calibration
         self.calibrate_ground()
@@ -203,12 +200,12 @@ class BMP280:
         for _ in range(3):
             self._get_absolute_altitude_ft()
             time.sleep(0.05)
-            
+
         total = 0.0
         for _ in range(samples):
             total += self._get_absolute_altitude_ft()
             time.sleep(0.05)
-            
+
         self.ground_altitude_ft = total / samples
         print("Launchpad Baseline Fixed at: {:.2f} ft ASL".format(self.ground_altitude_ft))
 
@@ -219,38 +216,32 @@ class BMP280:
 
     def log_data(self):
         """Appends active flight metrics into the text file with time in seconds."""
-        # Convert milliseconds system timer to fractional seconds
         current_time_seconds = time.ticks_ms() / 1000.0
         p_hpa = self.pressure / 100.0
         temp = self.temperature
         rel_alt = self.altitude
-        
+
         try:
             with open(self.log_filename, "a") as f:
-                # {:.3f} enforces exactly 3 decimal places for your timestamp string
                 f.write("{:.3f},{:.2f},{:.2f},{:.2f}\n".format(current_time_seconds, p_hpa, temp, rel_alt))
         except Exception as e:
             print("Logging error:", e)
 
-    def check_apogee(self):
-        """Monitors peak altitude. Returns True when a structural descent matches apogee."""
+    def check_apogee(self, current_alt=None):
         if self.apogee_detected:
             return True
-
-        current_alt = self.altitude
-
+        if current_alt is None:
+            current_alt = self.altitude
         if current_alt > self.max_altitude_ft:
             self.max_altitude_ft = current_alt
-            self._decline_count = 0  
+            self._decline_count = 0
+        elif (self.max_altitude_ft - current_alt) > self.drop_ft:
+            self._decline_count += 1
         else:
-            if (self.max_altitude_ft - current_alt) > 1.5:
-                self._decline_count += 1
-
+            self._decline_count = 0
         if self._decline_count >= self._apogee_threshold_readings:
             self.apogee_detected = True
-            print("!!! APOGEE DETECTED AT {:.2f} FEET !!!".format(self.max_altitude_ft))
             return True
-
         return False
 
     def _write_bits(self, address, value, length, shift=0):
