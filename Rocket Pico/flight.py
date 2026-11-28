@@ -16,6 +16,11 @@ SERVO_DEPLOY_ANGLE = 30
 
 METERS_TO_FEET = 3.28084
 
+# Test mode (low-height indoor testing), switched from the ground with 'test'
+TEST_DROP_FT = 1.0
+TEST_COUNT = 2
+FLIGHT_COUNT = 5
+
 MAX_ALT_JUMP_FT = 300      # reject barometer readings that jump more than this
 LOG_PREFIX = "flight_log_"
 LOG_EXT = ".txt"
@@ -106,6 +111,7 @@ bad_streak = 0
 baro_ok = True
 imu_ok = True
 log_count = 0
+test_applied = False
 
 speed_bmp = 0.0
 speed_imu = 0.0
@@ -133,6 +139,16 @@ while True:
                 bmp.apogee_detected = False
                 bmp.max_altitude_ft = current_altitude
                 bmp._decline_count = 0
+
+    # Apply test or flight barometer filter (done here, not in the BLE handler, to avoid I2C clashes)
+    if link.test != test_applied:
+        try:
+            bmp._write(0xF4, 0)            # sleep first, or the config write may be ignored
+            bmp.use_case(4 if link.test else 1)
+            test_applied = link.test
+            print("TEST MODE ON" if link.test else "FLIGHT MODE")
+        except Exception:
+            pass
 
     current_time = time.ticks_ms() / 1000.0
     link.last_loop = time.ticks_ms()
@@ -230,7 +246,12 @@ while True:
         else:
             if launch_time is None and baro_ok and current_altitude > 30:
                 launch_time = current_time
-            bmp.drop_ft = link.drop_ft
+            if link.test:
+                bmp.drop_ft = TEST_DROP_FT
+                bmp._apogee_threshold_readings = TEST_COUNT
+            else:
+                bmp.drop_ft = link.drop_ft
+                bmp._apogee_threshold_readings = FLIGHT_COUNT
             timed_out = launch_time is not None and (current_time - launch_time) > link.timeout_s
             if (baro_ok and bmp.check_apogee(current_altitude)) or timed_out:
                 ejection_servo.write_angle(SERVO_DEPLOY_ANGLE)

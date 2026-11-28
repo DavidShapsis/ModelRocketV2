@@ -16,6 +16,7 @@ class ArmLink:
         self.armed = False
         self.drop_ft = drop_ft
         self.timeout_s = timeout_s
+        self.test = False
         self.servo_cmd = None
         self.servo_state = "L"
         self.baro_ok = False
@@ -47,7 +48,7 @@ class ArmLink:
             return "{:.1f},{:.0f},{:.0f},{}{}{}".format(
                 self.alt, self.roll, self.pitch, loop, baro, imu).encode()
         return "{},{:.1f},{:.1f},{},{},{},{}".format(
-            1 if self.armed else 0, self.drop_ft, self.timeout_s,
+            (1 if self.armed else 0) + (2 if self.test else 0), self.drop_ft, self.timeout_s,
             self.servo_state, loop, baro, imu).encode()
 
     def _advertise(self):
@@ -65,6 +66,8 @@ class ArmLink:
                 self.armed = False
             elif c in ("F", "E", "L") and not self.armed:
                 self.servo_cmd = c
+            elif c == "M" and not self.armed:
+                self.test = cmd[1:2] == "1"
             elif c == "T" and not self.armed:
                 v = float(cmd[1:])
                 if 0.5 <= v <= 50:

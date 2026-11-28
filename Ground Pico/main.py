@@ -116,8 +116,13 @@ def send(cmd):
     names = {"L": "LOCKED", "E": "EJECTED", "F": "FREE"}
     if len(p) == 7:
         a, d, o, sv, lp, bo, io = p
-        print("Armed:", "YES" if a == "1" else "no",
+        ai = int(a)
+        print("Armed:", "YES" if ai & 1 else "no",
               "| drop:", d, "ft | timeout:", o, "s | servo:", names.get(sv, sv))
+        if ai & 2:
+            print("MODE: TEST (2 readings, 1 ft drop, no filter). NOT FOR FLIGHT.")
+        else:
+            print("Mode: flight")
         if lp == "0":
             print("WARNING: flight loop NOT running, sensor flags unreliable")
         print("Loop:", ok(lp), "| Barometer:", ok(bo), "| IMU:", ok(io))
@@ -166,7 +171,21 @@ def check():
     print("PAD CHECK PASSED")
     return True
 
+def test_mode_on():
+    p = read_status("S")
+    return p is not None and len(p) == 7 and int(p[0]) & 2 != 0
+
+def toggle_test():
+    on = not test_mode_on()
+    send("M1" if on else "M0")
+    send("S")
+
 def arm():
+    if test_mode_on():
+        print("WARNING: rocket is in TEST MODE. Do not fly like this.")
+        if input("Arm in test mode? (y/n) ").strip().lower() != "y":
+            print("Not armed.")
+            return
     print("Running pad check before arming...")
     if not check():
         print("WARNING: pad check FAILED. Arming now may cause a bad deployment.")
@@ -286,7 +305,7 @@ def rollback():
         print("Rollback failed:", explain(r))
 
 print("a arm, d disarm, f free, e eject, l lock, t <ft> drop, o <sec> timeout,")
-print("v live, c pad check, s status, u <file> [file...] update, k rollback, q quit")
+print("v live, c pad check, test mode toggle, s status, u <file> [file...] update, k rollback, q quit")
 while True:
     raw = input("> ").strip()
     c = raw.lower()
@@ -307,6 +326,8 @@ while True:
         send("T" + c[2:].strip())
     elif c.startswith("o "):
         send("O" + c[2:].strip())
+    elif c == "test":
+        toggle_test()
     elif c == "v":
         send("V")
     elif c == "c":
