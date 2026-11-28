@@ -17,9 +17,11 @@ SERVO_DEPLOY_ANGLE = 30
 METERS_TO_FEET = 3.28084
 
 # Test mode (low-height indoor testing), switched from the ground with 'test'
-TEST_DROP_FT = 1.0
+TEST_DROP_FT = 1.5
 TEST_COUNT = 2
 FLIGHT_COUNT = 5
+
+IMU_SETTLE_S = 3.0        # ignore IMU speed while orientation fusion settles after boot
 
 MAX_ALT_JUMP_FT = 300      # reject barometer readings that jump more than this
 LOG_PREFIX = "flight_log_"
@@ -100,6 +102,7 @@ print("------------------------------------------")
 deployed = False
 
 last_time = time.ticks_ms() / 1000.0
+boot_time = last_time
 last_baro_time = last_time
 try:
     current_altitude = bmp.altitude
@@ -140,15 +143,10 @@ while True:
                 bmp.max_altitude_ft = current_altitude
                 bmp._decline_count = 0
 
-    # Apply test or flight barometer filter (done here, not in the BLE handler, to avoid I2C clashes)
+    # Report mode changes (test mode keeps the barometer filter: unfiltered noise is ~3 ft)
     if link.test != test_applied:
-        try:
-            bmp._write(0xF4, 0)            # sleep first, or the config write may be ignored
-            bmp.use_case(4 if link.test else 1)
-            test_applied = link.test
-            print("TEST MODE ON" if link.test else "FLIGHT MODE")
-        except Exception:
-            pass
+        test_applied = link.test
+        print("TEST MODE ON" if link.test else "FLIGHT MODE")
 
     current_time = time.ticks_ms() / 1000.0
     link.last_loop = time.ticks_ms()
@@ -180,7 +178,9 @@ while True:
             imu_ok = True
             acc_vertical_fps = -ay * METERS_TO_FEET
 
-            if abs(acc_vertical_fps) > 0.15:
+            if current_time - boot_time < IMU_SETTLE_S:
+                speed_imu = 0.0
+            elif abs(acc_vertical_fps) > 0.15:
                 speed_imu += acc_vertical_fps * dt
             else:
                 speed_imu *= 0.95

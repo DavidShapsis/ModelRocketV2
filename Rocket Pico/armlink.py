@@ -164,7 +164,10 @@ class ArmLink:
         if event == _DISCONNECT:
             self._auth = False
             self._u = None
-            self._advertise()
+            try:
+                self._advertise()
+            except OSError:
+                pass
         elif event == _WRITE:
             attr = data[1]
             if attr == self._uh:

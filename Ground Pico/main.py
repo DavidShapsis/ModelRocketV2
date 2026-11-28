@@ -120,7 +120,7 @@ def send(cmd):
         print("Armed:", "YES" if ai & 1 else "no",
               "| drop:", d, "ft | timeout:", o, "s | servo:", names.get(sv, sv))
         if ai & 2:
-            print("MODE: TEST (2 readings, 1 ft drop, no filter). NOT FOR FLIGHT.")
+            print("MODE: TEST (2 readings, 1.5 ft drop). NOT FOR FLIGHT.")
         else:
             print("Mode: flight")
         if lp == "0":
@@ -178,7 +178,6 @@ def test_mode_on():
 def toggle_test():
     on = not test_mode_on()
     send("M1" if on else "M0")
-    send("S")
 
 def arm():
     if test_mode_on():
